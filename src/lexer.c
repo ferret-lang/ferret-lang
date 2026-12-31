@@ -24,9 +24,10 @@ static const keyword_t keywords[] = {
     {"uninit", TOKEN_UNINIT}, {"volatile", TOKEN_VOLATILE},
     {"in", TOKEN_IN},         {"record", TOKEN_RECORD}};
 
-int get_keyword_token(const char *identifier) {
+static int get_keyword_token(const char *identifier, size_t length) {
   for (size_t i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
-    if (strcmp(identifier, keywords[i].name) == 0) {
+    if (strlen(keywords[i].name) == length &&
+        strncmp(identifier, keywords[i].name, length) == 0) {
       return keywords[i].type;
     }
   }
@@ -35,19 +36,19 @@ int get_keyword_token(const char *identifier) {
 
 lexer_t *lexer_create(char *source) {
   lexer_t *lexer = malloc(sizeof(lexer_t));
+  if (!lexer) {
+    // End the program if memory allocation fails.
+    perror("Failed to allocate memory for lexer");
+    exit(1);
+  }
   lexer->source = source;
-  lexer->line = 1;
-  lexer->column = 1;
+  lexer->line = 0;
+  lexer->column = 0;
   lexer->position = 0;
   return lexer;
 }
 
-void lexer_free(lexer_t *lexer) {
-  lexer->source = NULL;
-  lexer->line = 1;
-  lexer->column = 1;
-  lexer->position = 0;
-}
+void lexer_free(lexer_t *lexer) { free(lexer); }
 
 static bool is_eof(lexer_t *lexer) {
   return lexer->source[lexer->position] == '\0';
@@ -64,10 +65,19 @@ static char advance(lexer_t *lexer) {
     return '\0';
   char ch = peek_unbounded(lexer);
   lexer->position++;
+  if (ch == '\n') {
+    lexer->line++;
+    lexer->column = 0;
+  } else {
+    lexer->column++;
+  }
   return ch;
 }
 
-static token_t *create_token(lexer_t *lexer, token_type_t type, size_t length) {
+// Creates a new token with the given type and length, and sets its value to
+// point to the corresponding substring in the source code.
+static token_t *create_token(lexer_t *lexer, token_type_t type, size_t length,
+                             size_t line, size_t column) {
   token_t *token = malloc(sizeof(token_t));
   if (!token) {
     // End the program if memory allocation fails.
@@ -75,152 +85,219 @@ static token_t *create_token(lexer_t *lexer, token_type_t type, size_t length) {
     exit(1);
   }
 
-  char *source_ptr = lexer->source + lexer->position - length;
-  token->value = source_ptr;
+  token->value = lexer->source + lexer->position - length;
   token->length = length;
   token->type = type;
-  token->line = lexer->line;
-  token->column = lexer->column;
+  token->line = line;
+  token->column = column;
   return token;
 }
 
-static token_t *lex_identifier(lexer_t *lexer) {
+// Lexes an identifier or keyword. Identifiers can contain letters, digits, and
+// underscores, but cannot start with a digit. Keywords are reserved words in
+// the language that have special meaning and cannot be used as identifiers.
+static token_t *lex_identifier(lexer_t *lexer, size_t line, size_t column) {
   size_t starting_position = lexer->position - 1;
   char ch;
-  while ((ch = peek_unbounded(lexer)) != '\0' && (isalnum(ch) || ch == '_')) {
+  while ((ch = peek_unbounded(lexer)) != '\0' &&
+         (isalnum((unsigned char)ch) || ch == '_')) {
+    advance(lexer);
+  }
+
+  size_t length = lexer->position - starting_position;
+  int keyword = get_keyword_token(lexer->source + starting_position, length);
+  token_type_t type = keyword > -1 ? (token_type_t)keyword : TOKEN_IDENTIFIER;
+  return create_token(lexer, type, length, line, column);
+}
+
+// Lexes a string literal. String literals are enclosed in double quotes and can
+// contain any characters except for unescaped double quotes and newlines. If a
+// string literal is not properly terminated, an error message is printed and
+// the program exits.
+static token_t *lex_string(lexer_t *lexer, size_t line, size_t column) {
+  size_t starting_position = lexer->position - 1;
+  char ch;
+  while ((ch = peek_unbounded(lexer)) != '\0' && ch != '"' && ch != '\n') {
+    advance(lexer);
+  }
+  if (peek_unbounded(lexer) == '"') {
+    advance(lexer);
+  } else {
+    fprintf(stderr, "Error: Unterminated string at line %llu, column %llu\n",
+            (unsigned long long)line + 1, (unsigned long long)column + 1);
+    exit(1);
+  }
+  size_t length = lexer->position - starting_position;
+  return create_token(lexer, TOKEN_STRING, length, line, column);
+}
+
+// Lexes a number literal. Number literals can be integers or floating-point
+// numbers. If a number literal is not properly formatted, an error message is
+// printed and the program exits.
+static token_t *lex_numbers(lexer_t *lexer, size_t line, size_t column) {
+  size_t starting_position = lexer->position - 1;
+  bool is_float = false;
+  char ch;
+  while ((ch = peek_unbounded(lexer)) != '\0' &&
+         (isdigit((unsigned char)ch) || ch == '.')) {
+    if (ch == '.') {
+      if (is_float) {
+        fprintf(stderr,
+                "Error: Invalid number format at line %llu, column %llu\n",
+                (unsigned long long)lexer->line + 1,
+                (unsigned long long)lexer->column + 1);
+        exit(1);
+      }
+      is_float = true;
+    }
     advance(lexer);
   }
   size_t length = lexer->position - starting_position;
-  char *label = malloc(sizeof(char) * length + 1);
-  strncpy(label, &lexer->source[starting_position], length);
-  label[length] = '\0';
-
-  int keyword_token = get_keyword_token(label);
-  return create_token(
-      lexer, keyword_token > -1 ? keyword_token : TOKEN_IDENTIFIER, length);
+  return create_token(lexer, is_float ? TOKEN_FLOAT : TOKEN_INTEGER, length,
+                      line, column);
 }
 
 token_t *lexer_next_token(lexer_t *lexer) {
-  char ch;
-  while ((ch = advance(lexer)) != '\0') {
+  for (;;) {
+    // Skip horizontal whitespace. Newlines are emitted as tokens.
+    while (!is_eof(lexer) && peek_unbounded(lexer) != '\n' &&
+           isspace((unsigned char)peek_unbounded(lexer))) {
+      advance(lexer);
+    }
+
+    if (is_eof(lexer)) {
+      return create_token(lexer, TOKEN_EOF, 0, lexer->line, lexer->column);
+    }
+
+    // Positions are captured before consuming the token's first character.
+    size_t line = lexer->line;
+    size_t column = lexer->column;
+    char ch = advance(lexer);
+
     if (ch == '\n') {
-      return create_token(lexer, TOKEN_NEWLINE, 1);
+      return create_token(lexer, TOKEN_NEWLINE, 1, line, column);
     }
 
-    // Skip whitespace characters
-    // '\n' is handled separately above.
-    if (isspace(ch)) {
-      while (peek_unbounded(lexer) != '\0' && isspace(peek_unbounded(lexer))) {
-        advance(lexer);
-      }
-      continue;
+    if (ch == '"') {
+      return lex_string(lexer, line, column);
     }
 
-    // Parsing identifiers
-    if (isalpha(ch) || ch == '_') {
-      return lex_identifier(lexer);
+    if (isdigit((unsigned char)ch)) {
+      return lex_numbers(lexer, line, column);
     }
 
-    // Parse numbers
+    if (isalpha((unsigned char)ch) || ch == '_') {
+      return lex_identifier(lexer, line, column);
+    }
 
     switch (ch) {
     case '(':
-      return create_token(lexer, TOKEN_LPAREN, 1);
+      return create_token(lexer, TOKEN_LPAREN, 1, line, column);
     case ')':
-      return create_token(lexer, TOKEN_RPAREN, 1);
+      return create_token(lexer, TOKEN_RPAREN, 1, line, column);
     case '{':
-      return create_token(lexer, TOKEN_LBRACE, 1);
+      return create_token(lexer, TOKEN_LBRACE, 1, line, column);
     case '}':
-      return create_token(lexer, TOKEN_RBRACE, 1);
+      return create_token(lexer, TOKEN_RBRACE, 1, line, column);
     case '[':
-      return create_token(lexer, TOKEN_LBRACKET, 1);
+      return create_token(lexer, TOKEN_LBRACKET, 1, line, column);
     case ']':
-      return create_token(lexer, TOKEN_RBRACKET, 1);
+      return create_token(lexer, TOKEN_RBRACKET, 1, line, column);
     case ',':
-      return create_token(lexer, TOKEN_COMMA, 1);
+      return create_token(lexer, TOKEN_COMMA, 1, line, column);
     case '.':
-      // TODO: Add other dot cases
-      return create_token(lexer, TOKEN_DOT, 1);
+      switch (peek_unbounded(lexer)) {
+      case '.':
+        advance(lexer);
+        return create_token(lexer, TOKEN_DOT_DOT, 2, line, column);
+      case '*':
+        advance(lexer);
+        return create_token(lexer, TOKEN_DOT_STAR, 2, line, column);
+      }
+      return create_token(lexer, TOKEN_DOT, 1, line, column);
     case ':':
       switch (peek_unbounded(lexer)) {
       case ':':
         advance(lexer);
-        return create_token(lexer, TOKEN_COLON_COLON, 2);
+        return create_token(lexer, TOKEN_COLON_COLON, 2, line, column);
       case '=':
         advance(lexer);
-        return create_token(lexer, TOKEN_COLON_EQ, 2);
+        return create_token(lexer, TOKEN_COLON_EQ, 2, line, column);
       }
-      return create_token(lexer, TOKEN_COLON, 1);
+      return create_token(lexer, TOKEN_COLON, 1, line, column);
     case '-':
       switch (peek_unbounded(lexer)) {
       case '>':
         advance(lexer);
-        return create_token(lexer, TOKEN_ARROW, 2);
+        return create_token(lexer, TOKEN_ARROW, 2, line, column);
       }
-      return create_token(lexer, TOKEN_MINUS, 1);
+      return create_token(lexer, TOKEN_MINUS, 1, line, column);
     case '+':
-      return create_token(lexer, TOKEN_PLUS, 1);
+      return create_token(lexer, TOKEN_PLUS, 1, line, column);
     case '*':
-      return create_token(lexer, TOKEN_STAR, 1);
+      return create_token(lexer, TOKEN_STAR, 1, line, column);
     case '/':
-      return create_token(lexer, TOKEN_SLASH, 1);
+      return create_token(lexer, TOKEN_SLASH, 1, line, column);
     case '%':
-      return create_token(lexer, TOKEN_PERCENT, 1);
+      return create_token(lexer, TOKEN_PERCENT, 1, line, column);
     case '&':
       switch (peek_unbounded(lexer)) {
       case '&':
         advance(lexer);
-        return create_token(lexer, TOKEN_AMPERSAND_AMPERSAND, 2);
+        return create_token(lexer, TOKEN_AMPERSAND_AMPERSAND, 2, line, column);
       }
-      return create_token(lexer, TOKEN_AMPERSAND, 1);
+      return create_token(lexer, TOKEN_AMPERSAND, 1, line, column);
     case '|':
       switch (peek_unbounded(lexer)) {
       case '|':
         advance(lexer);
-        return create_token(lexer, TOKEN_PIPE_PIPE, 2);
+        return create_token(lexer, TOKEN_PIPE_PIPE, 2, line, column);
       }
-      return create_token(lexer, TOKEN_PIPE, 1);
+      return create_token(lexer, TOKEN_PIPE, 1, line, column);
     case '^':
-      return create_token(lexer, TOKEN_CARET, 1);
+      return create_token(lexer, TOKEN_CARET, 1, line, column);
     case '~':
-      return create_token(lexer, TOKEN_TILDE, 1);
+      return create_token(lexer, TOKEN_TILDE, 1, line, column);
     case '!':
       switch (peek_unbounded(lexer)) {
       case '=':
         advance(lexer);
-        return create_token(lexer, TOKEN_NEQ, 2);
+        return create_token(lexer, TOKEN_NEQ, 2, line, column);
       }
-      return create_token(lexer, TOKEN_BANG, 1);
+      return create_token(lexer, TOKEN_BANG, 1, line, column);
     case '=':
       switch (peek_unbounded(lexer)) {
       case '=':
         advance(lexer);
-        return create_token(lexer, TOKEN_EQ_EQ, 2);
+        return create_token(lexer, TOKEN_EQ_EQ, 2, line, column);
       }
-      return create_token(lexer, TOKEN_EQ, 1);
+      return create_token(lexer, TOKEN_EQ, 1, line, column);
     case '<':
       switch (peek_unbounded(lexer)) {
       case '=':
         advance(lexer);
-        return create_token(lexer, TOKEN_LESS_EQ, 2);
+        return create_token(lexer, TOKEN_LESS_EQ, 2, line, column);
       case '<':
         advance(lexer);
-        return create_token(lexer, TOKEN_SHIFT_LEFT, 2);
+        return create_token(lexer, TOKEN_SHIFT_LEFT, 2, line, column);
       }
-      return create_token(lexer, TOKEN_LESS, 1);
+      return create_token(lexer, TOKEN_LESS, 1, line, column);
     case '>':
       switch (peek_unbounded(lexer)) {
       case '=':
         advance(lexer);
-        return create_token(lexer, TOKEN_GREATER_EQ, 2);
-      case '<':
+        return create_token(lexer, TOKEN_GREATER_EQ, 2, line, column);
+      case '>':
         advance(lexer);
-        return create_token(lexer, TOKEN_SHIFT_RIGHT, 2);
+        return create_token(lexer, TOKEN_SHIFT_RIGHT, 2, line, column);
       }
-      return create_token(lexer, TOKEN_GREATER, 1);
+      return create_token(lexer, TOKEN_GREATER, 1, line, column);
     case '#':
-      return create_token(lexer, TOKEN_HASH, 1);
+      return create_token(lexer, TOKEN_HASH, 1, line, column);
     }
+
+    fprintf(stderr, "Error: Unknown character '%c' at line %llu, column %llu\n",
+            ch, (unsigned long long)line + 1, (unsigned long long)column + 1);
+    exit(1);
   }
-  return create_token(lexer, TOKEN_EOF, 1);
 }

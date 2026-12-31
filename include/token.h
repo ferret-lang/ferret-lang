@@ -6,7 +6,6 @@
 typedef enum token_type_t {
   // States
   TOKEN_EOF,
-  TOKEN_INVALID,
 
   // Punctuation
   TOKEN_NEWLINE,
@@ -19,7 +18,7 @@ typedef enum token_type_t {
   TOKEN_COMMA,
   TOKEN_DOT,
   TOKEN_DOT_DOT,
-  TOKEN_DOTSTAR,
+  TOKEN_DOT_STAR,
   TOKEN_COLON,
   TOKEN_COLON_COLON,
   TOKEN_COLON_EQ,
@@ -99,5 +98,7 @@ typedef struct token_t {
 
 // Prints the given token to stdout.
 void token_println(token_t *token);
+
+void token_free(token_t *token);
 
 #endif

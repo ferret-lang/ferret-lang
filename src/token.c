@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "token.h"
 
@@ -6,8 +7,6 @@ static const char *token_type_to_string(token_type_t type) {
   switch (type) {
   case TOKEN_EOF:
     return "EOF";
-  case TOKEN_INVALID:
-    return "Invalid";
 
   case TOKEN_NEWLINE:
   case TOKEN_LPAREN:
@@ -19,7 +18,7 @@ static const char *token_type_to_string(token_type_t type) {
   case TOKEN_COMMA:
   case TOKEN_DOT:
   case TOKEN_DOT_DOT:
-  case TOKEN_DOTSTAR:
+  case TOKEN_DOT_STAR:
   case TOKEN_COLON:
   case TOKEN_COLON_COLON:
   case TOKEN_COLON_EQ:
@@ -61,7 +60,6 @@ static const char *token_type_to_string(token_type_t type) {
   case TOKEN_IMPORT:
   case TOKEN_PUB:
   case TOKEN_NIL:
-  case TOKEN_TRUE:
   case TOKEN_PROC:
   case TOKEN_RETURN:
   case TOKEN_ASM:
@@ -71,8 +69,16 @@ static const char *token_type_to_string(token_type_t type) {
   case TOKEN_RECORD:
     return "Keyword";
 
+  case TOKEN_INTEGER:
+  case TOKEN_FLOAT:
+  case TOKEN_STRING:
+  case TOKEN_FALSE:
+  case TOKEN_TRUE:
+    return "Literal";
+
   default:
-    return "Unimplemented";
+    fprintf(stderr, "Error: Unknown token type %d\n", type);
+    exit(1);
   }
 }
 
@@ -84,5 +90,11 @@ void token_println(token_t *token) {
   default:
     printf("%s ;; '%.*s'\n", token_type_to_string(token->type),
            (int)token->length, token->value);
+  }
+}
+
+void token_free(token_t *token) {
+  if (token) {
+    free(token);
   }
 }

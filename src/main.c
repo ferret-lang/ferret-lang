@@ -5,7 +5,7 @@
 #include "token.h"
 
 // Reads all input from stdin and returns it as a string.
-char *read_all_stdin(void) {
+static char *read_all_stdin(void) {
   size_t size = 0;
   size_t capacity = 4096;
   char *buffer = malloc(sizeof(char) * capacity);
@@ -24,7 +24,7 @@ char *read_all_stdin(void) {
       buffer = tmp_alloc;
       capacity = new_capacity;
     }
-    buffer[size++] = ch;
+    buffer[size++] = (char)ch;
   }
   if (ferror(stdin)) {
     free(buffer);
@@ -38,12 +38,19 @@ char *read_all_stdin(void) {
 int main(void) {
   // Read the stdin input into a buffer.
   char *buffer = read_all_stdin();
+  if (!buffer)
+    return 1;
 
   // Lex the input buffer.
   lexer_t *lexer = lexer_create(buffer);
-  token_t *token;
-  while ((token = lexer_next_token(lexer))->type != TOKEN_EOF) {
-    token_println(token);
+  for (;;) {
+    token_t *token = lexer_next_token(lexer);
+    token_type_t type = token->type;
+    if (type != TOKEN_EOF)
+      token_println(token);
+    token_free(token);
+    if (type == TOKEN_EOF)
+      break;
   }
 
   // Free allocated memory before exiting.
