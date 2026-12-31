@@ -1,2 +1,9 @@
 # Build
 build/
+compile_commands.json
+
+# Language examples
+examples/private
+
+
+.cache
